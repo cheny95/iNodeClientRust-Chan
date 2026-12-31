@@ -466,7 +466,7 @@
         precondition(condition())
       }
 
-      var base = VPNProfile()
+      var base = try VPNProfile().usingVerification(.disabled, originalPin: "")
       base.gateway = "vpn.example.org:443"
       base.username = "demo"
       base.saveUsername = true
