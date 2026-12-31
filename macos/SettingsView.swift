@@ -276,6 +276,7 @@ struct SettingsView: View {
     let ver = h3cVerification(for: id)
     return !cur.name.utf8.elementsEqual(orig.name.utf8)
       || cur.tls12Only != orig.tls12Only || cur.reconnect != orig.reconnect
+      || cur.bypassProxy != orig.bypassProxy || cur.lanPolicy != orig.lanPolicy
       || ver != orig.serverVerification
       || (ver == .pinned && !cur.pin.utf8.elementsEqual(orig.pin.utf8))
   }
@@ -314,6 +315,15 @@ struct SettingsView: View {
         h3cDrafts[selectedH3CID] = next
         resetStatus()
       })
+  }
+
+  private func routeBinding<T>(_ key: WritableKeyPath<VPNProfile, T>) -> Binding<T> {
+    Binding(get: { currentDraft[keyPath: key] }, set: { value in
+      var next = currentDraft
+      next[keyPath: key] = value
+      h3cDrafts[selectedH3CID] = next
+      resetStatus()
+    })
   }
 
   private var draftReconnectBinding: Binding<Bool> {
@@ -1710,6 +1720,28 @@ struct SettingsView: View {
         GridRow {
           Text(L("settings.disconnect"))
           Toggle(L("settings.autoReconnect"), isOn: draftReconnectBinding)
+        }
+        GridRow {
+          Text(L("settings.proxyRoute"))
+          Toggle(L("settings.proxyAuto"), isOn: routeBinding(\.bypassProxy))
+            .help(L("settings.proxyHint"))
+        }
+        GridRow {
+          Text(L("settings.lanRoute"))
+          Picker(L("settings.lanRoute"), selection: routeBinding(\.lanPolicy)) {
+            Text(L("settings.lanStop")).tag(VPNProfile.LANPolicy.stop)
+            Text(L("settings.lanSplit")).tag(VPNProfile.LANPolicy.split)
+            if currentDraft.lanPolicy == .legacy || currentOriginal.lanPolicy == .legacy {
+              Text(L("settings.lanLegacy")).tag(VPNProfile.LANPolicy.legacy)
+            }
+          }.labelsHidden()
+        }
+        if currentDraft.lanPolicy == .split {
+          GridRow {
+            Color.clear.frame(width: 1, height: 1)
+            Text(L("settings.lanHint")).font(.caption).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
     }.disabled(probe.running)

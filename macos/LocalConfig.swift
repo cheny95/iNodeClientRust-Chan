@@ -213,7 +213,7 @@ final class LocalConfig: ProfilePreferences {
     let allowed: Set<String> = [
       "id", "name", "gateway", "username", "domain", "pin", "saveUsername", "savePassword",
       "reconnect", "tls12Only", "requiresPin", "reviewImportedGateway", "legacyVerifyServer",
-      "serverVerification",
+      "serverVerification", "bypassProxy", "lanPolicy",
     ]
     guard let rows = contents as? [[String: Any]],
       rows.allSatisfy({ allowed.isSuperset(of: $0.keys) }),

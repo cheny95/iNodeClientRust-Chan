@@ -35,6 +35,7 @@
     static func main() async throws {
       precondition(LanguageStore.shared.language == "en")
       LanguageStore.shared.select("zh-Hans")
+      try routePreferences()
       try LocalConfigTests.run()
       certificateChecks()
       connectionLogChecks()
@@ -48,9 +49,28 @@
       print("Profile validation, mock vault isolation, deletion and saved settings passed.")
     }
 
+    static func routePreferences() throws {
+      var p = VPNProfile()
+      precondition(p.bypassProxy && p.lanPolicy == .stop)
+      for endpoint in [VPNProfile.defaultGateway, "vpn.example.org:8443"] {
+        p.gateway = endpoint
+        var row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        row.removeValue(forKey: "bypassProxy")
+        row.removeValue(forKey: "lanPolicy")
+        let legacy = try JSONDecoder().decode(VPNProfile.self, from: JSONSerialization.data(withJSONObject: row))
+        precondition(legacy.bypassProxy == (endpoint == VPNProfile.defaultGateway))
+        precondition(legacy.lanPolicy == .legacy)
+      }
+      p.bypassProxy = false
+      p.lanPolicy = .split
+      let saved = try JSONDecoder().decode(VPNProfile.self, from: JSONEncoder().encode(p))
+      precondition(saved == p && !saved.verificationTarget().bypassProxy)
+      precondition(VPNProfile().lanPolicy == .stop)
+    }
+
     static func certificateChecks() {
       var profile = VPNProfile()
-      precondition(profile.serverVerification == .disabled && profile.pin.isEmpty)
+      precondition(profile.serverVerification == .system && profile.pin.isEmpty)
       profile.pin = String(repeating: "cd", count: 32)
       precondition(profile.serverVerification == .pinned)
       profile.pin = ""

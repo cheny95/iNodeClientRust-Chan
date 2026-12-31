@@ -7,7 +7,11 @@ import Security
 struct VPNProfile: Identifiable, Codable, Equatable {
   var id = UUID()
   var name: String
-  var gateway = "58.34.180.146:10443"
+  static let defaultGateway = "58.34.180.146:10443"
+  var gateway = VPNProfile.defaultGateway
+  var bypassProxy = true
+  enum LANPolicy: String, Codable { case legacy, stop, split }
+  var lanPolicy: LANPolicy = .stop
   var username = ""
   var domain = ""
   enum ServerVerification: String, Codable {
@@ -50,6 +54,9 @@ struct VPNProfile: Identifiable, Codable, Equatable {
     id = try data.decode(UUID.self, forKey: .id)
     name = try data.decode(String.self, forKey: .name)
     gateway = try data.decode(String.self, forKey: .gateway)
+    bypassProxy = try data.decodeIfPresent(Bool.self, forKey: .bypassProxy)
+      ?? (gateway == Self.defaultGateway)
+    lanPolicy = try data.decodeIfPresent(LANPolicy.self, forKey: .lanPolicy) ?? .legacy
     username = try data.decode(String.self, forKey: .username)
     domain = try data.decode(String.self, forKey: .domain)
     pin = try data.decode(String.self, forKey: .pin)
@@ -111,6 +118,8 @@ struct VPNProfile: Identifiable, Codable, Equatable {
     var target = VPNProfile()
     target.id = id
     target.gateway = gateway
+    target.bypassProxy = bypassProxy
+    target.lanPolicy = lanPolicy
     target.pin = pin
     target.serverVerification = serverVerification
     target.tls12Only = tls12Only

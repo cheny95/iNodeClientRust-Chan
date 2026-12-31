@@ -117,6 +117,8 @@
 
     private static func oldSchema(_ dir: URL, _ current: Data) throws {
       var old = try JSONSerialization.jsonObject(with: current) as! [[String: Any]]
+      old[0]["bypassProxy"] = nil
+      old[0]["lanPolicy"] = nil
       old[0]["serverVerification"] = nil
       old[0]["reviewImportedGateway"] = nil
       old[0]["requiresPin"] = true
@@ -124,6 +126,7 @@
       let store = LocalConfig(directory: dir) { source }
       let migrated = try store.data(forKey: key)!
       var profile = try JSONDecoder().decode([VPNProfile].self, from: migrated)[0]
+      precondition(!profile.bypassProxy && profile.lanPolicy == .legacy)
       precondition(profile.needsGatewayReview && profile.serverVerification == .system)
       let json = try String(contentsOf: dir.appending(path: "config.cfg"), encoding: .utf8)
       precondition(!json.contains("requiresPin") && json.contains("reviewImportedGateway"))
@@ -213,8 +216,13 @@
     private static func malformed(_ dir: URL, _ profile: VPNProfile, _ original: Data) throws {
       let file = dir.appending(path: "config.cfg")
       let rows = try JSONSerialization.jsonObject(with: original) as! [[String: Any]]
+      var invalid = VPNProfile()
+      invalid.gateway = ""
+      var unknownPolicy = rows
+      unknownPolicy[0]["lanPolicy"] = "unknown"
       var cases = [
-        try JSONEncoder().encode([VPNProfile()]), try JSONEncoder().encode([profile, profile]),
+        try JSONSerialization.data(withJSONObject: unknownPolicy),
+        try JSONEncoder().encode([invalid]), try JSONEncoder().encode([profile, profile]),
       ]
       for unknown in ["password", "privateKey", "cookie"] {
         var data = rows

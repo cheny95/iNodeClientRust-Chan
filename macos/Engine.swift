@@ -6,6 +6,8 @@ import Security
 
 private struct EngineRequest: Encodable {
   let gateway, username, password, domain, pin: String
+  let bypassProxy: Bool
+  let lanPolicy: String
   var confirmedSystemLeaf: String?
   let verifyServer, reconnect, tls12Only, verify, checkOnly, useDaemon: Bool
 }
@@ -372,6 +374,7 @@ final class Engine: ObservableObject {
     let request = EngineRequest(
       gateway: profile.gateway, username: profile.username,
       password: password, domain: profile.domain, pin: profile.pin,
+      bypassProxy: profile.bypassProxy, lanPolicy: profile.lanPolicy.rawValue,
       confirmedSystemLeaf: confirmedSystemLeaf,
       verifyServer: profile.serverVerification != .disabled,
       reconnect: profile.reconnect,

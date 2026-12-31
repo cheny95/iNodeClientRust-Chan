@@ -55,6 +55,7 @@ struct CertificateReview: Identifiable {
     let profileID: UUID
     let gateway: String
     let tls12Only: Bool
+    let bypassProxy: Bool
     let serverVerification: VPNProfile.ServerVerification
     let priorPin: String
 
@@ -62,6 +63,7 @@ struct CertificateReview: Identifiable {
       profileID = profile.id
       gateway = profile.gateway
       tls12Only = profile.tls12Only
+      bypassProxy = profile.bypassProxy
       serverVerification = profile.serverVerification
       priorPin = profile.pin
     }
@@ -104,6 +106,7 @@ struct CertificateReview: Identifiable {
     check.id = target.profileID
     check.gateway = target.gateway
     check.tls12Only = target.tls12Only
+    check.bypassProxy = target.bypassProxy
     check.pin = supplied
     return check
   }

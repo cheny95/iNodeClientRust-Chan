@@ -383,7 +383,7 @@ fn check_conflicts(
     Ok(())
 }
 
-// Only the configured company gateway may share this directly connected
+// Legacy profiles only share the original company network on this directly connected
 // LAN. Keep the original /24 and host routes; add more specific utun routes
 // only for requested destinations. The same checks run after RTM_ADD.
 const COMPANY: Ipv4Addr = Ipv4Addr::new(58, 34, 180, 146);
@@ -420,14 +420,35 @@ pub(crate) fn current_uplink() -> Option<Uplink> {
     snapshot_with_uplink().ok()?.1
 }
 
-// A socket-scoped route only for the company endpoint. Never replace
+// The GUI starts one engine process per connection or certificate check.
+// Restrict all TLS, MAC discovery and reconnect calls to that exact endpoint.
+static ENDPOINT: std::sync::OnceLock<Option<std::net::SocketAddr>> = std::sync::OnceLock::new();
+pub fn configure_endpoint(addr: Option<std::net::SocketAddr>) -> io::Result<()> {
+    ENDPOINT
+        .set(addr)
+        .map_err(|_| ErrorKind::AlreadyExists.into())
+}
+
+// A socket-scoped route only for the selected endpoint. Never replace
 // an explicit gateway route or the default provided by another VPN.
-fn company_scope(
+fn proxy_scope(
     addr: std::net::SocketAddr,
     entries: &[(Network, u16)],
     physical: u16,
 ) -> Option<std::num::NonZeroU32> {
-    if addr.ip() != IpAddr::V4(COMPANY) || addr.port() != 10443 || physical == 0 {
+    let IpAddr::V4(ip) = addr.ip() else {
+        return None;
+    };
+    // Never send Clash fake IPs or Tailscale addresses to the physical router.
+    if physical == 0
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || Network::prefix(ip, 15) == Network::prefix(Ipv4Addr::new(198, 18, 0, 0), 15)
+        || Network::prefix(ip, 10) == Network::prefix(Ipv4Addr::new(100, 64, 0, 0), 10)
+    {
         return None;
     }
     let default = Network { base: 0, mask: 0 };
@@ -437,7 +458,7 @@ fn company_scope(
     }
     let best = entries
         .iter()
-        .filter(|(net, _)| net.overlaps(Network::host(COMPANY)))
+        .filter(|(net, _)| net.overlaps(Network::host(ip)))
         .max_by_key(|(net, _)| net.mask)?;
     if !proxy_defaults(entries).contains(best)
         || entries
@@ -450,16 +471,27 @@ fn company_scope(
 }
 
 pub(crate) fn gateway_scope(addr: std::net::SocketAddr) -> Option<std::num::NonZeroU32> {
-    if addr.ip() != IpAddr::V4(COMPANY) || addr.port() != 10443 {
+    if ENDPOINT.get() != Some(&Some(addr)) {
         return None;
     }
     let (mut entries, uplink) = snapshot_with_uplink().ok()?;
     let owner = uplink?.owner;
     entries.push((Network { base: 0, mask: 0 }, owner));
-    company_scope(addr, &entries, owner)
+    proxy_scope(addr, &entries, owner)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum LanPolicy {
+    #[default]
+    Stop = 0,
+    Legacy = 1,
+    Split = 2,
 }
 
 fn share_lan(
+    policy: LanPolicy,
     gateway: IpAddr,
     local: Network,
     routes: &mut Vec<Network>,
@@ -468,12 +500,33 @@ fn share_lan(
 ) -> Option<u16> {
     let link = physical?;
     let owner = link.owner;
-    if gateway.to_canonical() != IpAddr::V4(COMPANY)
-        || local.overlaps(LAN)
-        || !existing.contains(&(LAN, owner))
-        || !routes.contains(&Network::prefix(Ipv4Addr::new(10, 0, 0, 0), 24))
-        || !routes.iter().any(|n| n.overlaps(LAN))
-        || routes.iter().any(|n| n.overlaps(LAN) && n.mask < LAN.mask)
+    let lan = match policy {
+        LanPolicy::Stop => return None,
+        LanPolicy::Legacy => {
+            if gateway.to_canonical() != IpAddr::V4(COMPANY)
+                || !routes.contains(&Network::prefix(Ipv4Addr::new(10, 0, 0, 0), 24))
+            {
+                return None;
+            }
+            LAN
+        }
+        LanPolicy::Split => {
+            let subnet = Network::prefix(link.router, 24);
+            if !link.router.is_private()
+                || !link
+                    .addresses
+                    .iter()
+                    .any(|&ip| subnet.overlaps(Network::host(ip)))
+            {
+                return None;
+            }
+            subnet
+        }
+    };
+    if local.overlaps(lan)
+        || !existing.contains(&(lan, owner))
+        || !routes.iter().any(|n| n.overlaps(lan))
+        || routes.iter().any(|n| n.overlaps(lan) && n.mask < lan.mask)
     {
         return None;
     }
@@ -483,14 +536,14 @@ fn share_lan(
     // NET_EXTEND exclusions were subtracted by handshake::subtract_routes.
     // Only further narrow the allowed ranges. A router need not have a /32.
     for ip in link.addresses.iter().chain([&link.router]) {
-        if Network::host(*ip).overlaps(LAN) {
+        if Network::host(*ip).overlaps(lan) {
             keep[usize::from(ip.octets()[3])] = true;
         }
     }
     // Preserve the physical interface address, router and any explicit host
     // routes. Never choose another VPN as the overlapping physical network.
     for &(net, idx) in existing.iter() {
-        if net.mask == u32::MAX && net.overlaps(LAN) && idx == owner {
+        if net.mask == u32::MAX && net.overlaps(lan) && idx == owner {
             keep[(net.base & 255) as usize] = true;
         }
     }
@@ -514,23 +567,30 @@ fn share_lan(
         }
     }
     for &net in routes.iter() {
-        if net.overlaps(LAN) {
+        if net.overlaps(lan) {
             emit(net, &keep, &mut split)
         } else {
             split.push(net)
         }
     }
     *routes = split;
-    existing.retain(|entry| *entry != (LAN, owner));
+    existing.retain(|entry| *entry != (lan, owner));
     Some(owner)
 }
 
 /// Create a fresh device only after checking the complete proposed split.
-pub fn open(config: &TunnelConfig, gateway: IpAddr) -> io::Result<Tunnel> {
+pub fn open(config: &TunnelConfig, gateway: IpAddr, policy: LanPolicy) -> io::Result<Tunnel> {
     let mut routes = plan(config, gateway)?;
     let local = Network::host(config.address);
     let (mut before, uplink) = snapshot_with_uplink()?;
-    let shared = share_lan(gateway, local, &mut routes, &mut before, uplink.as_ref());
+    let shared = share_lan(
+        policy,
+        gateway,
+        local,
+        &mut routes,
+        &mut before,
+        uplink.as_ref(),
+    );
     check_conflicts(local, &routes, &before)?;
     let mut options = tun::Configuration::default();
     // No peer is supplied. Use our own address as the point-to-point endpoint
@@ -654,19 +714,19 @@ mod tests {
             (Network::prefix(Ipv4Addr::new(128, 0, 0, 0), 1), 22),
             (Network::prefix(Ipv4Addr::new(100, 64, 0, 0), 10), 22),
         ];
-        assert_eq!(company_scope(gateway, &table, 14), None);
+        assert_eq!(proxy_scope(gateway, &table, 14), None);
         assert!(check_conflicts(local, &[subnet], &table[1..]).is_err());
         table[3].1 = 21;
-        assert_eq!(company_scope(gateway, &table, 14).unwrap().get(), 14);
+        assert_eq!(proxy_scope(gateway, &table, 14).unwrap().get(), 14);
         check_conflicts(local, &[subnet], &table[1..]).unwrap();
         table.push((subnet, 22));
         assert!(check_conflicts(local, &[subnet], &table[1..]).is_err());
         table.push((Network::host(COMPANY), 22));
-        assert_eq!(company_scope(gateway, &table, 14), None);
+        assert_eq!(proxy_scope(gateway, &table, 14), None);
     }
 
     #[test]
-    fn scope_only_for_company_behind_proxy() {
+    fn scope_for_selected_endpoint_behind_proxy() {
         let mut t: Vec<_> = (1u8..=8)
             .map(|bits| {
                 (
@@ -677,26 +737,30 @@ mod tests {
             .collect();
         let gateway = std::net::SocketAddr::new(COMPANY.into(), 10443);
         t.push((Network::prefix(Ipv4Addr::new(198, 18, 0, 0), 30), 24));
-        assert_eq!(company_scope(gateway, &t, 14), None);
+        assert_eq!(proxy_scope(gateway, &t, 14), None);
         t.push((Network { base: 0, mask: 0 }, 14));
-        assert_eq!(company_scope(gateway, &t, 14).unwrap().get(), 14);
-        assert_eq!(company_scope(gateway, &t, 21), None);
+        assert_eq!(proxy_scope(gateway, &t, 14).unwrap().get(), 14);
+        assert_eq!(proxy_scope(gateway, &t, 21), None);
         assert_eq!(
-            company_scope(std::net::SocketAddr::new(COMPANY.into(), 443), &t, 14),
-            None
+            proxy_scope(std::net::SocketAddr::new(COMPANY.into(), 443), &t, 14),
+            std::num::NonZeroU32::new(14)
         );
         assert_eq!(
-            company_scope(std::net::SocketAddr::new(GATEWAY, 10443), &t, 14),
-            None
+            proxy_scope(std::net::SocketAddr::new(GATEWAY, 10443), &t, 14),
+            std::num::NonZeroU32::new(14)
         );
+        for endpoint in ["100.100.100.100:443", "198.18.0.88:443", "127.0.0.1:443"] {
+            assert_eq!(proxy_scope(endpoint.parse().unwrap(), &t, 14), None);
+        }
         t.push((Network::host(COMPANY), 20));
-        assert_eq!(company_scope(gateway, &t, 14), None);
+        assert_eq!(proxy_scope(gateway, &t, 14), None);
     }
 
     #[test]
     #[ignore = "read-only check on matching network"]
     fn gateway_snapshot() {
         let gateway = std::net::SocketAddr::new(COMPANY.into(), 10443);
+        configure_endpoint(Some(gateway)).unwrap();
         let idx = gateway_scope(gateway).expect("proxy over physical default");
         println!("selected interface index {idx}");
         assert_eq!(
@@ -714,6 +778,58 @@ mod tests {
     }
 
     #[test]
+    fn custom_private_lan_needs_opt_in_and_preserves_peers() {
+        let ip = |v| Ipv4Addr::new(192, 168, 66, v);
+        let lan = Network::prefix(ip(0), 24);
+        let link = Uplink {
+            owner: 14,
+            router: ip(254),
+            addresses: vec![ip(42)],
+        };
+        let local = Network::host(Ipv4Addr::new(172, 16, 0, 3));
+        let mut entries = vec![
+            (lan, 14),
+            (Network::host(ip(9)), 14),
+            (Network::prefix(Ipv4Addr::new(100, 64, 0, 0), 10), 32),
+        ];
+        let mut routes = vec![lan];
+        for policy in [LanPolicy::Stop, LanPolicy::Legacy] {
+            assert_eq!(
+                share_lan(
+                    policy,
+                    GATEWAY,
+                    local,
+                    &mut routes,
+                    &mut entries,
+                    Some(&link)
+                ),
+                None
+            );
+            assert!(check_conflicts(local, &routes, &entries).is_err());
+        }
+        assert_eq!(
+            share_lan(
+                LanPolicy::Split,
+                GATEWAY,
+                local,
+                &mut routes,
+                &mut entries,
+                Some(&link)
+            ),
+            Some(14)
+        );
+        check_conflicts(local, &routes, &entries).unwrap();
+        for i in 0..=255 {
+            assert_eq!(
+                routes.iter().any(|n| n.overlaps(Network::host(ip(i)))),
+                ![0, 9, 42, 254, 255].contains(&i)
+            );
+        }
+        entries.push((Network::host(ip(80)), 32));
+        assert!(check_conflicts(local, &routes, &entries).is_err());
+    }
+
+    #[test]
     fn alternate_gateway_and_lan_address_without_host_routes() {
         let local = Network::host(company_config().address);
         let link = test_uplink(29, 254, 97);
@@ -721,6 +837,7 @@ mod tests {
         let mut routes = vec![Network::prefix(Ipv4Addr::new(10, 0, 0, 0), 24), LAN];
         assert_eq!(
             share_lan(
+                LanPolicy::Legacy,
                 COMPANY.into(),
                 local,
                 &mut routes,
@@ -755,6 +872,7 @@ mod tests {
         assert!(check_conflicts(local, &routes, &entries).is_err());
         assert_eq!(
             share_lan(
+                LanPolicy::Legacy,
                 GATEWAY,
                 local,
                 &mut routes,
@@ -765,6 +883,7 @@ mod tests {
         );
         assert_eq!(
             share_lan(
+                LanPolicy::Legacy,
                 COMPANY.into(),
                 local,
                 &mut routes,
@@ -775,6 +894,7 @@ mod tests {
         );
         assert_eq!(
             share_lan(
+                LanPolicy::Legacy,
                 COMPANY.into(),
                 local,
                 &mut routes,
@@ -805,6 +925,7 @@ mod tests {
         let mut entries = table().unwrap();
         assert!(check_conflicts(local, &routes, &entries).is_err());
         let owner = share_lan(
+            LanPolicy::Legacy,
             COMPANY.into(),
             local,
             &mut routes,

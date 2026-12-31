@@ -39,7 +39,7 @@ const CHECK: Duration = Duration::from_millis(100);
 const AUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
 const DAEMON_IDLE_LIMIT: Duration = Duration::from_secs(15);
 const MAX_DAEMON_CLIENTS: usize = 8;
-const DAEMON_READY: u8 = 0;
+const DAEMON_READY: u8 = 2; // Request v2 carries the per-connection LAN policy.
 
 pub const DAEMON_LABEL: &str = "io.github.mozkoe.inode.helper";
 pub const DAEMON_BINARY: &str = "/Library/PrivilegedHelperTools/io.github.mozkoe.inode.helper";
@@ -47,7 +47,7 @@ pub const DAEMON_PLIST: &str = "/Library/LaunchDaemons/io.github.mozkoe.inode.he
 pub const DAEMON_SOCKET: &str = "/private/var/run/io.github.mozkoe.inode.helper.sock";
 /// Independent version for the privileged background tunnel service.
 /// Decoupled from `CARGO_PKG_VERSION` so service updates are tracked explicitly.
-pub const DAEMON_SERVICE_VERSION: &str = "1.0.4";
+pub const DAEMON_SERVICE_VERSION: &str = "1.0.5";
 const LAUNCHD_SOCKET_KEY: &CStr = c"Listeners";
 
 // Serialize concurrent utun creation and route conflict checks across daemon workers.
@@ -1074,6 +1074,7 @@ pub struct Bridge {
     channel: Option<Channel>,
     use_daemon: bool,
     allow_daemon_install: bool,
+    pub lan_policy: utun::LanPolicy,
 }
 
 impl Bridge {
@@ -1085,6 +1086,7 @@ impl Bridge {
         ensure_unprivileged()?;
         Ok(Self {
             channel: None,
+            lan_policy: utun::LanPolicy::Stop,
             use_daemon,
             allow_daemon_install: true,
         })
@@ -1095,6 +1097,7 @@ impl Bridge {
         ensure_unprivileged()?;
         Ok(Self {
             channel: None,
+            lan_policy: utun::LanPolicy::Stop,
             use_daemon,
             allow_daemon_install: false,
         })
@@ -1114,7 +1117,7 @@ impl Bridge {
         check_stop(stop)?;
         let gateway = gateway.to_canonical();
         utun::check_request(config, gateway)?;
-        let request = encode(config)?;
+        let request = encode(config, self.lan_policy)?;
         let (mut channel, reused) = match existing {
             Some(channel) if channel.gateway == gateway => (channel, true),
             Some(_) => return Err(denied()),
@@ -1186,11 +1189,12 @@ fn exchange(stream: &mut UnixStream, mut request: &[u8], stop: &AtomicBool) -> i
     }
 }
 
-// Fixed request format: local IPv4, route count (big endian), IPv4/CIDR pairs.
+// Fixed request format: policy byte, local IPv4, route count (big endian), IPv4/CIDR pairs.
 // No command, paths, prefix-derived routes, DNS, credentials or TLS material.
-fn encode(config: &TunnelConfig) -> io::Result<Vec<u8>> {
+fn encode(config: &TunnelConfig, policy: utun::LanPolicy) -> io::Result<Vec<u8>> {
     let count = u16::try_from(config.routes.len()).map_err(|_| invalid())?;
-    let mut data = config.address.octets().to_vec();
+    let mut data = vec![policy as u8];
+    data.extend(config.address.octets());
     data.extend(count.to_be_bytes());
     for (address, prefix) in &config.routes {
         data.extend(address.octets());
@@ -1199,7 +1203,15 @@ fn encode(config: &TunnelConfig) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn decode(input: &mut impl Read) -> io::Result<TunnelConfig> {
+fn decode(input: &mut impl Read) -> io::Result<(utun::LanPolicy, TunnelConfig)> {
+    let mut mode = [0];
+    input.read_exact(&mut mode)?;
+    let policy = match mode[0] {
+        0 => utun::LanPolicy::Stop,
+        1 => utun::LanPolicy::Legacy,
+        2 => utun::LanPolicy::Split,
+        _ => return Err(invalid()),
+    };
     let mut fields = [0; 6];
     input.read_exact(&mut fields)?;
     let count = usize::from(u16::from_be_bytes([fields[4], fields[5]]));
@@ -1210,11 +1222,14 @@ fn decode(input: &mut impl Read) -> io::Result<TunnelConfig> {
         let [a, b, c, d, bits] = row;
         routes.push((Ipv4Addr::new(a, b, c, d), bits));
     }
-    Ok(TunnelConfig {
-        address: Ipv4Addr::new(fields[0], fields[1], fields[2], fields[3]),
-        prefix_len: None,
-        routes,
-    })
+    Ok((
+        policy,
+        TunnelConfig {
+            address: Ipv4Addr::new(fields[0], fields[1], fields[2], fields[3]),
+            prefix_len: None,
+            routes,
+        },
+    ))
 }
 
 fn send(stream: &UnixStream, fd: RawFd) -> io::Result<()> {
@@ -1286,13 +1301,13 @@ fn serve_requests(
             return Ok(());
         };
         stream.set_read_timeout(Some(IO_LIMIT))?;
-        let config = decode(&mut [first].as_slice().chain(&mut *stream))?;
+        let (policy, config) = decode(&mut [first].as_slice().chain(&mut *stream))?;
         verify_peer(stream, uid, pid, requirement)?;
         let outcome = {
             let _guard = UTUN_OPEN_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            utun::open(&config, gateway)
+            utun::open(&config, gateway, policy)
         };
         match outcome {
             Ok(device) => send(stream, device.as_raw_fd())?,
@@ -1504,15 +1519,16 @@ mod tests {
             prefix_len: Some(24),
             routes: vec![(Ipv4Addr::new(198, 51, 100, 0), 24)],
         };
-        let data = encode(&config).unwrap();
-        assert_eq!(data, [192, 0, 2, 7, 0, 1, 198, 51, 100, 0, 24]);
+        let data = encode(&config, utun::LanPolicy::Split).unwrap();
+        assert_eq!(data, [2, 192, 0, 2, 7, 0, 1, 198, 51, 100, 0, 24]);
         for end in 0..data.len() {
             assert!(decode(&mut &data[..end]).is_err());
         }
         let two = data.repeat(2);
         let mut stream = two.as_slice();
         for _ in 0..2 {
-            let parsed = decode(&mut stream).unwrap();
+            let (policy, parsed) = decode(&mut stream).unwrap();
+            assert_eq!(policy, utun::LanPolicy::Split);
             assert_eq!(parsed.address, config.address);
             assert_eq!(parsed.prefix_len, None);
             assert_eq!(parsed.routes, config.routes);

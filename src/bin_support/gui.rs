@@ -36,6 +36,10 @@ struct Request {
     check_only: bool,
     #[serde(default)]
     use_daemon: bool,
+    #[serde(default)]
+    bypass_proxy: bool,
+    #[serde(default)]
+    lan_policy: inode_client_rust::utun::LanPolicy,
 }
 
 impl Drop for Request {
@@ -126,6 +130,8 @@ fn execute(mut input: Request, stop: &AtomicBool, wake: &AtomicBool) -> Result<(
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
+    inode_client_rust::utun::configure_endpoint(input.bypass_proxy.then_some(addr))
+        .map_err(|_| "INVALID")?;
     let report = |leaf: tls::PresentedCertificate| {
         if !stop.load(Ordering::Relaxed) {
             emit(&format!(
@@ -178,6 +184,7 @@ fn execute(mut input: Request, stop: &AtomicBool, wake: &AtomicBool) -> Result<(
         }
         let mut bridge =
             device_helper::Bridge::with_mode(input.use_daemon).map_err(|_| "DEVICE")?;
+        bridge.lan_policy = input.lan_policy;
         let mut setup_failure = None;
         let mut owned = Vec::new();
         let transfer = reconnect::maintain_reporting(
