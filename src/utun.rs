@@ -331,25 +331,29 @@ fn add_message(net: Network, index: u16, local: Ipv4Addr) -> Vec<u8> {
     msg
 }
 
-// Some proxy interfaces represent the default route as 1/8, 2/7,
-// 4/6, ... 128/1. Require the whole set on one interface, including
-// the proxy's 198.18.0.0/30 link. Never ignore unrelated broad routes.
-fn proxy_default_owners(existing: &[(Network, u16)]) -> Vec<u16> {
-    let proxy_link = Network::prefix(Ipv4Addr::new(198, 18, 0, 0), 30);
-    existing
-        .iter()
-        .filter_map(|&(net, owner)| {
-            if net != proxy_link || owner == 0 {
-                return None;
+// Match only members of a complete split default on the proxy link.
+// A second VPN's routes, even on the same interface, stay protected.
+fn proxy_defaults(existing: &[(Network, u16)]) -> RouteTable {
+    let link = Network::prefix(Ipv4Addr::new(198, 18, 0, 0), 30);
+    let halves = [
+        Network::prefix(Ipv4Addr::UNSPECIFIED, 1),
+        Network::prefix(Ipv4Addr::from(1u32 << 31), 1),
+    ];
+    let segments = (1..=8)
+        .map(|bits| Network::prefix(Ipv4Addr::from(1u32 << (32 - bits)), bits))
+        .collect::<Vec<_>>();
+    let mut result = Vec::new();
+    for &(net, owner) in existing {
+        if net != link || owner == 0 {
+            continue;
+        }
+        for group in [&halves[..], &segments[..]] {
+            if group.iter().all(|&n| existing.contains(&(n, owner))) {
+                result.extend(group.iter().map(|&n| (n, owner)));
             }
-            (1u8..=8)
-                .all(|bits| {
-                    let base = Ipv4Addr::from(1u32 << (32 - bits));
-                    existing.contains(&(Network::prefix(base, bits), owner))
-                })
-                .then_some(owner)
-        })
-        .collect()
+        }
+    }
+    result
 }
 
 fn check_conflicts(
@@ -357,11 +361,9 @@ fn check_conflicts(
     routes: &[Network],
     existing: &[(Network, u16)],
 ) -> io::Result<()> {
-    let proxies = proxy_default_owners(existing);
+    let proxies = proxy_defaults(existing);
     for &(net, owner) in existing {
-        let bits = net.mask.leading_ones();
-        let proxy_default =
-            (1..=8).contains(&bits) && net.base == 1u32 << (32 - bits) && proxies.contains(&owner);
+        let proxy_default = proxies.contains(&(net, owner));
         let conflicts = |candidate: &Network| {
             // Permit only narrow private destinations under the aggregate.
             // More specific LAN, peer VPN and proxy link entries still win
@@ -437,8 +439,7 @@ fn company_scope(
         .iter()
         .filter(|(net, _)| net.overlaps(Network::host(COMPANY)))
         .max_by_key(|(net, _)| net.mask)?;
-    if best.0 != Network::prefix(COMPANY, 3)
-        || !proxy_default_owners(entries).contains(&best.1)
+    if !proxy_defaults(entries).contains(best)
         || entries
             .iter()
             .any(|(net, idx)| *net == best.0 && *idx != best.1)
@@ -639,6 +640,29 @@ mod tests {
         let mut cfg = config(&[]);
         cfg.address = Ipv4Addr::UNSPECIFIED;
         assert!(plan(&cfg, GATEWAY).is_err());
+    }
+
+    #[test]
+    fn clash_halves_preserve_tailscale_routes() {
+        let gateway = std::net::SocketAddr::new(COMPANY.into(), 10443);
+        let local = Network::host(Ipv4Addr::new(10, 55, 0, 4));
+        let subnet = Network::prefix(Ipv4Addr::new(10, 0, 0, 0), 24);
+        let mut table = vec![
+            (Network { base: 0, mask: 0 }, 14),
+            (Network::prefix(Ipv4Addr::new(198, 18, 0, 0), 30), 21),
+            (Network::prefix(Ipv4Addr::UNSPECIFIED, 1), 21),
+            (Network::prefix(Ipv4Addr::new(128, 0, 0, 0), 1), 22),
+            (Network::prefix(Ipv4Addr::new(100, 64, 0, 0), 10), 22),
+        ];
+        assert_eq!(company_scope(gateway, &table, 14), None);
+        assert!(check_conflicts(local, &[subnet], &table[1..]).is_err());
+        table[3].1 = 21;
+        assert_eq!(company_scope(gateway, &table, 14).unwrap().get(), 14);
+        check_conflicts(local, &[subnet], &table[1..]).unwrap();
+        table.push((subnet, 22));
+        assert!(check_conflicts(local, &[subnet], &table[1..]).is_err());
+        table.push((Network::host(COMPANY), 22));
+        assert_eq!(company_scope(gateway, &table, 14), None);
     }
 
     #[test]

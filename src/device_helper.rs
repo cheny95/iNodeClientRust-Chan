@@ -47,7 +47,7 @@ pub const DAEMON_PLIST: &str = "/Library/LaunchDaemons/io.github.mozkoe.inode.he
 pub const DAEMON_SOCKET: &str = "/private/var/run/io.github.mozkoe.inode.helper.sock";
 /// Independent version for the privileged background tunnel service.
 /// Decoupled from `CARGO_PKG_VERSION` so service updates are tracked explicitly.
-pub const DAEMON_SERVICE_VERSION: &str = "1.0.3";
+pub const DAEMON_SERVICE_VERSION: &str = "1.0.4";
 const LAUNCHD_SOCKET_KEY: &CStr = c"Listeners";
 
 // Serialize concurrent utun creation and route conflict checks across daemon workers.
