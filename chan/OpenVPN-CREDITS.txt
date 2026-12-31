@@ -1,0 +1,10 @@
+OpenVPN 3 Core 3.11.9, Copyright OpenVPN Inc. Distributed under MPL-2.0.
+Upstream source: https://github.com/OpenVPN/openvpn3/tree/268396ca6762d0fbc29f3a5fa619765c3a664fa1
+Modifications (MPL-2.0): expose optional ConfigCommon::disableServerCertVerify -> SSLConst::NO_VERIFY_PEER in client/ovpncli.hpp and openvpn/client/cliopt.hpp.
+Modified build patch source: https://github.com/mozkoe/iNodeClientRust/blob/master/scripts/build-openvpn3
+Asio 1.24.0, Copyright Christopher M. Kohlhoff. Boost Software License 1.0.
+https://github.com/chriskohlhoff/asio/tree/asio-1-24-0
+OpenSSL 3.5.10, Copyright The OpenSSL Project Authors. Apache License 2.0.
+https://github.com/openssl/openssl/tree/938b2b47eb2a7c2d12fd0f23aa14b560249883ca
+LZ4 1.12.0, Copyright Yann Collet. BSD 2-Clause License.
+https://github.com/lz4/lz4/tree/36f36d0f3e59668936da3d2b3a48e85cd1613062

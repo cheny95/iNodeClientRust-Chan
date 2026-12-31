@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>iNodeClientRust</string>
+	<key>CFBundleIconFile</key>
+	<string>VPN</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.mozkoe.iNodeClientRust</string>
+	<key>CFBundleName</key>
+	<string>iNodeClientRust</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.3.1</string>
+	<key>CFBundleVersion</key>
+	<string>30100</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Customized by Chan (www.develops.cc). Copyright © 2026 mozkoe. BSD 2-Clause License.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>VPNBuildDate</key>
+	<string>2026-12-31T07:46:28Z</string>
+	<key>VPNEngineCDHash</key>
+	<string>5c3d72b455ea350629deb9a15b31cc793ea7aee0</string>
+	<key>VPNRepositoryURL</key>
+	<string>https://github.com/cheny95</string>
+	<key>VPNServiceVersion</key>
+	<string>1.0.0</string>
+</dict>
+</plist>
