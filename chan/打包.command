@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 project=$PWD
-log="$project/../Chan构建日志.txt"
+log="$project/../Chan构建日志-10.txt"
 (
 set -euo pipefail
 trap 'echo "构建失败，详情见 $log"' ERR
@@ -49,8 +49,8 @@ version=$("$engine" --service-version | awk '$1=="inode-helper" {print $2}')
 cp -X chan/Info.plist "$contents/"
 plutil -replace VPNEngineCDHash -string "$hash" "$contents/Info.plist"
 plutil -replace VPNServiceVersion -string "$version" "$contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string 0.3.1.9 "$contents/Info.plist"
-plutil -replace CFBundleVersion -string 30109 "$contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string 0.3.1.10 "$contents/Info.plist"
+plutil -replace CFBundleVersion -string 30110 "$contents/Info.plist"
 plutil -replace VPNBuildDate -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$contents/Info.plist"
 cp -X chan/VPN.icns LICENSE "$contents/Resources/"
 cp -X target/ovpn3-build/CREDITS.txt "$contents/Resources/OpenVPN-CREDITS.txt"
@@ -59,7 +59,7 @@ cp -X target/ovpn3-build/LICENSE.txt "$contents/Resources/OpenVPN-LICENSE.txt"
 cp -X macos/Locales/*.json "$contents/Resources/Locales/"
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-name=iNodeClientRust-Chan-0.3.1.9-arm64.zip
+name=iNodeClientRust-Chan-0.3.1.10-arm64.zip
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$stage/$name"
 ditto -x -k "$stage/$name" "$stage/check"
 verify="$stage/check/iNodeClientRust.app"

@@ -32,6 +32,7 @@ final class Engine: ObservableObject {
   var message: String { status?.text ?? "" }
   @Published private(set) var problem = false
   var active: Bool { running || awaitingReconnect }
+  private(set) var launchGeneration = 0
   var isNetworkSatisfied: Bool { networkSatisfied }
   var reconnectOnNetworkChange = true
   var reconnectOnWake = true
@@ -440,6 +441,7 @@ final class Engine: ObservableObject {
       process = task
       activeTarget = target
       authenticated = onAuthenticated
+      launchGeneration &+= 1
       running = true
       cancelled = false
       wasCancelled = false
@@ -642,7 +644,7 @@ final class Engine: ObservableObject {
     if !satisfied {
       if outageStart == nil { outageStart = now }
       pathRecovery?.cancel()
-    } else if changed || stableNetworkSignature == nil {
+    } else if !wasSatisfied || changed || stableNetworkSignature == nil {
       let outage = outageStart.map { now - $0 } ?? 0
       outageStart = nil
       let switched = stableNetworkSignature.map { $0 != signature } ?? false
@@ -871,7 +873,8 @@ final class Engine: ObservableObject {
           return
         }
         let useDaemon = hooks.useDaemon()
-        if isScreenLocked && !useDaemon {
+        // Sleep or path loss during certificate checks requires a fresh check on recovery.
+        if isAsleep || !networkSatisfied || (isScreenLocked && !useDaemon) {
           state = "RECONNECTING"
           status = AppMessage("client.reconnectingWait")
           problem = false

@@ -626,6 +626,18 @@
         try await waitUntil { checks == 1 }
         precondition(launches == 0)
 
+        // A preflight completing during sleep must not launch a login.
+        engine.handleWillSleep()
+        engine.handleNetworkPath(satisfied: false, signature: "wifi")
+        engine.simulateFinishForTesting(
+          target: CertificateReview.Target(system), certificateVerified: true, fingerprint: leafA)
+        precondition(launches == 0 && engine.awaitingReconnect)
+        engine.handleDidWake()
+        try await Task.sleep(nanoseconds: 40_000_000)
+        precondition(checks == 1 && launches == 0)
+        engine.handleNetworkPath(satisfied: true, signature: "wifi")
+        try await waitUntil { checks == 2 }
+
         // Matching verified leaf proceeds to launchSession.
         engine.simulateFinishForTesting(
           target: CertificateReview.Target(system), certificateVerified: true, fingerprint: leafA)
@@ -635,7 +647,7 @@
         engine.simulateConsumeForTesting("ONLINE")
         engine.simulateConsumeForTesting("SESSION_EXPIRED")
         engine.simulateFinishForTesting()
-        try await waitUntil { checks == 2 }
+        try await waitUntil { checks == 3 }
         saved = GatewayFingerprint(sha256: leafA, systemVerified: true)
         engine.simulateFinishForTesting(
           target: CertificateReview.Target(system), certificateVerified: true, fingerprint: leafB)

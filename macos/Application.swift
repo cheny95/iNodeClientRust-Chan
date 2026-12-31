@@ -613,17 +613,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   private func scheduleLifecycleReconnect() {
     deferredReconnectTask?.cancel()
+    let generation = engine.launchGeneration
     deferredReconnectTask = Task { [weak self] in
-      // Give macOS networking and any in-flight sleep disconnect a brief moment to settle.
-      try? await Task.sleep(nanoseconds: 1_000_000_000)
-      let deadline = Date().addingTimeInterval(10)
-      while !Task.isCancelled, let self,
-        (!self.engine.isNetworkSatisfied || self.engine.active), Date() < deadline
-      {
-        try? await Task.sleep(nanoseconds: 300_000_000)
+      // Allow slow Wi-Fi association, but never restart after a newer manual session.
+      let clock = ContinuousClock()
+      let deadline = clock.now.advanced(by: .seconds(120))
+      var readySince: ContinuousClock.Instant?
+      while clock.now < deadline {
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard !Task.isCancelled, let self, self.engine.launchGeneration == generation else { return }
+        guard self.engine.isNetworkSatisfied, !self.engine.active else {
+          readySince = nil
+          continue
+        }
+        if let readySince {
+          if clock.now >= readySince.advanced(by: .seconds(1)) {
+            self.menuBridge.autoReconnectFromLifecycle?()
+            return
+          }
+        } else {
+          readySince = clock.now
+        }
       }
-      guard !Task.isCancelled, let self, !self.engine.active else { return }
-      self.menuBridge.autoReconnectFromLifecycle?()
     }
   }
 
